@@ -2,7 +2,8 @@ name: Release
 
 # Production app: tag vX.Y.Z publishes a normal GitHub Release.
 # vX.Y.Z-beta.N is rejected. Tags that are not exact vX.Y.Z never publish
-# a signed production release. Dev tags use dev-* in dev-apk.yml.
+# a signed production release. Dev tags use dev-* in dev-apk.yml, and
+# the pre-release is published by dev-prerelease.yml on the default branch.
 # Pull requests with the preview label use build-apk.yml and do not need
 # signing secrets.
 #

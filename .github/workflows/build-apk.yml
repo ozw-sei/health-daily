@@ -1,8 +1,8 @@
 name: Preview debug APK
 
 # Debug APK for a pull request that has the `preview` label.
-# Runs on labeled, synchronize, and reopened. Other pull request events
-# and pushes to main do not start this workflow.
+# labeled runs only when the added label is preview. synchronize and
+# reopened rebuild only while preview is present.
 # No release signing secrets. The APK is signed with the runner debug key,
 # so it cannot update a release install.
 # Dev tags are published by dev-apk.yml. Tag vX.Y.Z is published by release.yml.
@@ -14,15 +14,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: preview-apk-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
   build:
-    if: contains(github.event.pull_request.labels.*.name, 'preview')
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'preview') ||
+      ((github.event.action == 'synchronize' || github.event.action == 'reopened') &&
+       contains(github.event.pull_request.labels.*.name, 'preview'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    concurrency:
+      group: preview-apk-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: write
@@ -60,8 +62,13 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+      # Fork pull_request tokens are read-only, so commenting can 403.
+      # Keep the artifact job successful even when the comment cannot be posted.
       - name: Comment preview result on the pull request
-        if: always() && job.status != 'cancelled'
+        if: >-
+          always() && job.status != 'cancelled' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
