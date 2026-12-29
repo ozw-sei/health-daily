@@ -137,9 +137,10 @@ fun dailySyncDates(
     scheduled: LocalDate,
     queued: List<LocalDate>,
     runAttemptCount: Int,
+    scheduledSucceeded: Boolean = false,
 ): List<LocalDate> {
     val remaining = uniqueDatesAscending(queued)
-    if (runAttemptCount > 0) return remaining
+    if (runAttemptCount > 0 && scheduledSucceeded) return remaining
     return uniqueDatesAscending(listOf(scheduled) + remaining)
 }
 

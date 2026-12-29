@@ -54,6 +54,18 @@ class SettingsStore(context: Context) {
         prefs.edit().putString(KEY_HISTORY_GRANT, date.toString()).commit()
     }
 
+    fun healthSendSucceeded(date: LocalDate): Boolean {
+        return prefs.getStringSet(KEY_HEALTH_OK, emptySet()).orEmpty().contains(date.toString())
+    }
+
+    fun markHealthSendSucceeded(dates: Collection<LocalDate>) {
+        if (dates.isEmpty()) return
+        val updated = prefs.getStringSet(KEY_HEALTH_OK, emptySet()).orEmpty().toMutableSet()
+        dates.forEach { updated += it.toString() }
+        val kept = updated.sorted().takeLast(MAX_HEALTH_OK).toSet()
+        prefs.edit().putStringSet(KEY_HEALTH_OK, kept).commit()
+    }
+
     fun save(settings: SyncSettings) {
         prefs.edit()
             .putString(KEY_URL, settings.webhookUrl.trim())
@@ -116,6 +128,8 @@ class SettingsStore(context: Context) {
         const val KEY_HEADER_VALUE = "auth_header_value"
         const val KEY_LOG = "send_log"
         const val KEY_HISTORY_GRANT = "history_grant_date"
+        const val KEY_HEALTH_OK = "health_send_ok"
+        const val MAX_HEALTH_OK = 60
         const val MAX_LOGS = 20
         const val MAX_DETAIL = 200
     }

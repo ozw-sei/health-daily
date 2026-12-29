@@ -210,6 +210,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     banner = report.screenText(),
                 )
             }
+            if (!report.ok) {
+                FailedQueueRetryScheduler.enqueue(getApplication())
+            }
             refreshLocation()
         }
     }

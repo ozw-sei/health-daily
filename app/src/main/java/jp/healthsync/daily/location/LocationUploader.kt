@@ -54,17 +54,18 @@ class LocationUploader(
                 )
             }
         }
+        val uploaded = mutableListOf<UploadedDayFile>()
         return try {
-            uploadWithToken(token, pending, now)
+            uploadWithToken(token, pending, now, uploaded)
         } catch (error: DriveHttpException) {
             if (error.status == 401) {
                 DriveAuth.clearToken(context, token)
                 val retry = DriveAuth.authorizeBlocking(context)
                 if (retry is DriveAuthResult.Token) {
                     return try {
-                        uploadWithToken(retry.accessToken, pending, now)
+                        uploadWithToken(retry.accessToken, pending, now, uploaded)
                     } catch (retryError: Exception) {
-                        failReport(retryError)
+                        failReport(retryError, uploaded)
                     }
                 }
                 settings.setDriveConnected(false)
@@ -74,22 +75,29 @@ class LocationUploader(
                     httpStatus = 401,
                     driveBody = error.body,
                     exceptionMessage = error.message,
+                    uploaded = uploaded,
                 )
             } else {
-                failReport(error)
+                failReport(error, uploaded)
             }
         } catch (error: Exception) {
-            failReport(error)
+            failReport(error, uploaded)
         }
     }
 
-    private fun uploadWithToken(token: String, pending: List<DayUpload>, now: Instant): LocationUploadReport {
+    private fun uploadWithToken(
+        token: String,
+        pending: List<DayUpload>,
+        now: Instant,
+        uploaded: MutableList<UploadedDayFile>,
+    ): LocationUploadReport {
         val healthFolder = drive.ensureFolder(token, LOCATION_DRIVE_ROOT, DriveClient.ROOT)
         settings.setFolderId("root", healthFolder.id)
         val locationFolder = drive.ensureFolder(token, LOCATION_DRIVE_FOLDER, healthFolder.id)
         settings.setFolderId("location", locationFolder.id)
-        val uploaded = mutableListOf<UploadedDayFile>()
+        val already = uploaded.map { it.date }.toSet()
         for (day in pending) {
+            if (day.date in already) continue
             val file = drive.upsertDayFile(
                 accessToken = token,
                 folderId = locationFolder.id,
@@ -118,7 +126,10 @@ class LocationUploader(
         return report.copy(message = report.screenText())
     }
 
-    private fun failReport(error: Exception): LocationUploadReport {
+    private fun failReport(
+        error: Exception,
+        uploaded: List<UploadedDayFile> = emptyList(),
+    ): LocationUploadReport {
         val http = error as? DriveHttpException
         return failReport(
             kind = when (error) {
@@ -129,6 +140,7 @@ class LocationUploader(
             httpStatus = http?.status,
             driveBody = http?.body,
             exceptionMessage = error.message ?: error.javaClass.simpleName,
+            uploaded = uploaded,
         )
     }
 
@@ -138,11 +150,12 @@ class LocationUploader(
         httpStatus: Int? = null,
         driveBody: String? = null,
         exceptionMessage: String? = null,
+        uploaded: List<UploadedDayFile> = emptyList(),
     ): LocationUploadReport {
         val report = LocationUploadReport(
             ok = false,
             kind = kind,
-            uploaded = emptyList(),
+            uploaded = uploaded.toList(),
             httpStatus = httpStatus,
             driveBody = driveBody,
             exceptionMessage = exceptionMessage ?: message,

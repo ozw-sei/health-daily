@@ -206,8 +206,12 @@ class FailedSendTest {
         )
         assertEquals(
             listOf(failed),
-            dailySyncDates(today, listOf(failed), runAttemptCount = 1),
+            dailySyncDates(today, listOf(failed), runAttemptCount = 1, scheduledSucceeded = true),
         )
-        assertTrue(dailySyncDates(today, emptyList(), runAttemptCount = 2).isEmpty())
+        assertEquals(
+            listOf(today),
+            dailySyncDates(today, emptyList(), runAttemptCount = 2, scheduledSucceeded = false),
+        )
+        assertTrue(dailySyncDates(today, emptyList(), runAttemptCount = 2, scheduledSucceeded = true).isEmpty())
     }
 }

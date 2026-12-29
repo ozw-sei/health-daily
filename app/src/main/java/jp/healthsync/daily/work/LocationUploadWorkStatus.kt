@@ -41,9 +41,8 @@ object LocationUploadWorkStatus {
         val attempts = info?.runAttemptCount ?: 0
         val outputError = info?.outputData?.getString(LocationUploadWorker.KEY_ERROR)
         val shownError = when (info?.state) {
-            WorkInfo.State.FAILED, WorkInfo.State.BLOCKED, WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING ->
-                outputError ?: lastError
-            else -> outputError
+            WorkInfo.State.SUCCEEDED, WorkInfo.State.CANCELLED, null -> null
+            else -> outputError?.takeIf { it.isNotBlank() } ?: lastError
         }
         return LocationWorkJobStatus(
             label = label,

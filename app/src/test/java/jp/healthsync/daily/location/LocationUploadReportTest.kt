@@ -38,4 +38,21 @@ class LocationUploadReportTest {
         assertTrue(text.contains("Malformed multipart body"))
         assertTrue(text.contains("Drive HTTP 400"))
     }
+
+    @Test
+    fun partialFailure_listsDaysAlreadyUploaded() {
+        val report = LocationUploadReport(
+            ok = false,
+            kind = SendKind.NETWORK,
+            uploaded = listOf(UploadedDayFile(LocalDate.of(2026, 12, 28), "2026-12-28.jsonl")),
+            httpStatus = 503,
+            driveBody = "backend error",
+            exceptionMessage = "Drive HTTP 503 backend error",
+            message = "failed",
+        )
+        val text = report.screenText()
+        assertTrue(text.contains("送信済み"))
+        assertTrue(text.contains("2026-12-28.jsonl"))
+        assertTrue(text.contains("HTTP 503"))
+    }
 }

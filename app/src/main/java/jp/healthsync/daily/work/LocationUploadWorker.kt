@@ -33,9 +33,9 @@ class LocationUploadWorker(
         if (decision != WorkDecision.RETRY && graph.locationStore.daysNeedingUpload().isNotEmpty()) {
             FailedQueueRetryScheduler.enqueue(applicationContext)
         }
-        val output = workDataOf(KEY_ERROR to (lastError ?: graph.locationStore.lastUploadDetail().orEmpty()))
+        val output = workDataOf(KEY_ERROR to lastError.orEmpty())
         return when (decision) {
-            WorkDecision.SUCCESS -> Result.success(output)
+            WorkDecision.SUCCESS -> Result.success()
             WorkDecision.RETRY -> Result.retry()
             WorkDecision.FAILURE -> Result.failure(output)
         }

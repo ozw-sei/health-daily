@@ -103,7 +103,12 @@ class SyncCoordinator(
         requireBackgroundRead: Boolean = true,
     ): List<SendResult> {
         return gate.withLock {
-            val dates = dailySyncDates(scheduled, failedSends.healthDates(), runAttemptCount)
+            val dates = dailySyncDates(
+                scheduled = scheduled,
+                queued = failedSends.healthDates(),
+                runAttemptCount = runAttemptCount,
+                scheduledSucceeded = settings.healthSendSucceeded(scheduled),
+            )
             if (dates.isEmpty()) emptyList() else sendLocked(dates, requireBackgroundRead = requireBackgroundRead)
         }
     }
@@ -254,6 +259,7 @@ class SyncCoordinator(
             ),
         )
         failedSends.applyHealthResults(results, at)
+        settings.markHealthSendSucceeded(results.filterIsInstance<SendResult.Ok>().map { it.date })
     }
 
     private fun errorResult(date: LocalDate, error: Exception): SendResult = when (error) {
