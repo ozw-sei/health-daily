@@ -74,6 +74,15 @@ class SettingsStore(context: Context) {
             .commit()
     }
 
+    /** Failure notifications default to on until the user turns them off. */
+    fun failureNotificationsEnabled(): Boolean {
+        return prefs.getBoolean(KEY_FAILURE_NOTIFY, true)
+    }
+
+    fun setFailureNotificationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FAILURE_NOTIFY, enabled).commit()
+    }
+
     fun logs(): List<SendLogEntry> {
         val raw = prefs.getString(KEY_LOG, null) ?: return emptyList()
         val array = JSONArray(raw)
@@ -129,6 +138,7 @@ class SettingsStore(context: Context) {
         const val KEY_LOG = "send_log"
         const val KEY_HISTORY_GRANT = "history_grant_date"
         const val KEY_HEALTH_OK = "health_send_ok"
+        const val KEY_FAILURE_NOTIFY = "failure_notifications"
         const val MAX_HEALTH_OK = 60
         const val MAX_LOGS = 20
         const val MAX_DETAIL = 200

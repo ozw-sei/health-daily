@@ -17,8 +17,11 @@ import com.google.android.gms.auth.api.identity.Identity
 import jp.healthsync.daily.drive.DriveAuth
 import jp.healthsync.daily.drive.DriveAuthResult
 import jp.healthsync.daily.location.LocationPermissions
+import jp.healthsync.daily.notify.FailureNotifier
+import jp.healthsync.daily.notify.NotificationPermissions
 import jp.healthsync.daily.ui.SettingsRoute
 import jp.healthsync.daily.ui.SettingsViewModel
+import jp.healthsync.daily.work.FailedQueueRetryScheduler
 
 class MainActivity : ComponentActivity() {
     private val viewModel: SettingsViewModel by viewModels()
@@ -48,6 +51,12 @@ class MainActivity : ComponentActivity() {
     ) {
         viewModel.onLocationPermissionResult()
         continueLocationSetup()
+    }
+
+    private val failureNotificationLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        viewModel.onNotificationPermissionResult()
     }
 
     private val driveAuthLauncher = registerForActivityResult(
@@ -87,14 +96,55 @@ class MainActivity : ComponentActivity() {
                 onRequestBackgroundLocation = { requestBackgroundLocation() },
                 onConnectDrive = { connectDrive() },
                 onUploadNow = { viewModel.uploadLocationNow() },
+                onRequestNotificationPermission = { requestFailureNotificationPermission() },
+                onFailureNotifyToggle = { enabled -> onFailureNotifyToggle(enabled) },
             )
         }
+        handleLaunchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         viewModel.refreshHealth()
         viewModel.refreshLocation()
+        viewModel.refreshNotifications()
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent == null) return
+        val showQueue = intent.getBooleanExtra(FailureNotifier.EXTRA_SHOW_FAILED_QUEUE, false) ||
+            intent.action == FailureNotifier.ACTION_SHOW_FAILED_QUEUE ||
+            intent.action == FailureNotifier.ACTION_RETRY_FAILED
+        val retry = intent.getBooleanExtra(FailureNotifier.EXTRA_RETRY_FAILED, false) ||
+            intent.action == FailureNotifier.ACTION_RETRY_FAILED
+        if (showQueue) viewModel.requestScrollToFailedQueue()
+        if (retry) FailedQueueRetryScheduler.enqueueReplace(this)
+        intent.removeExtra(FailureNotifier.EXTRA_SHOW_FAILED_QUEUE)
+        intent.removeExtra(FailureNotifier.EXTRA_RETRY_FAILED)
+        intent.action = Intent.ACTION_MAIN
+    }
+
+    private fun onFailureNotifyToggle(enabled: Boolean) {
+        viewModel.setFailureNotificationsEnabled(enabled)
+        if (enabled) requestFailureNotificationPermission()
+    }
+
+    private fun requestFailureNotificationPermission() {
+        if (!NotificationPermissions.needsRuntimePermission()) {
+            viewModel.onNotificationPermissionResult()
+            return
+        }
+        if (NotificationPermissions.hasPostPermission(this)) {
+            viewModel.onNotificationPermissionResult()
+            return
+        }
+        failureNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun continueLocationSetup() {

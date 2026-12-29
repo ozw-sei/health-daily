@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -59,6 +61,8 @@ fun SettingsRoute(
     onRequestBackgroundLocation: () -> Unit,
     onConnectDrive: () -> Unit,
     onUploadNow: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onFailureNotifyToggle: (Boolean) -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
@@ -91,6 +95,9 @@ fun SettingsRoute(
                 onRequestBackgroundLocation = onRequestBackgroundLocation,
                 onConnectDrive = onConnectDrive,
                 onUploadNow = onUploadNow,
+                onRequestNotificationPermission = onRequestNotificationPermission,
+                onFailureNotifyToggle = onFailureNotifyToggle,
+                onFailedQueueShown = viewModel::onFailedQueueShown,
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize(),
@@ -119,8 +126,17 @@ private fun SettingsScreen(
     onRequestBackgroundLocation: () -> Unit,
     onConnectDrive: () -> Unit,
     onUploadNow: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onFailureNotifyToggle: (Boolean) -> Unit,
+    onFailedQueueShown: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val failedQueueRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(state.scrollToFailedQueue) {
+        if (!state.scrollToFailedQueue) return@LaunchedEffect
+        failedQueueRequester.bringIntoView()
+        onFailedQueueShown()
+    }
     Column(
         modifier = modifier
             .imePadding()
@@ -139,6 +155,11 @@ private fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             HealthCard(state, onRequestPermissions, onInstallHealthConnect)
+            NotificationCard(
+                state = state,
+                onRequestNotificationPermission = onRequestNotificationPermission,
+                onFailureNotifyToggle = onFailureNotifyToggle,
+            )
             LocationCard(
                 state = state,
                 onLocationToggle = onLocationToggle,
@@ -163,7 +184,10 @@ private fun SettingsScreen(
                 onSendRange = onSendRange,
                 onRetryFailed = onRetryFailed,
             )
-            FailedQueueCard(state.failedSends)
+            FailedQueueCard(
+                entries = state.failedSends,
+                modifier = Modifier.bringIntoViewRequester(failedQueueRequester),
+            )
             LogCard(state.logs)
             Spacer(Modifier.height(12.dp))
         }
@@ -205,6 +229,44 @@ private fun HealthCard(
             Button(onClick = onInstallHealthConnect, modifier = Modifier.fillMaxWidth()) {
                 Text("Health Connect をインストールまたは更新")
             }
+        }
+    }
+}
+
+@Composable
+private fun NotificationCard(
+    state: SettingsUiState,
+    onRequestNotificationPermission: () -> Unit,
+    onFailureNotifyToggle: (Boolean) -> Unit,
+) {
+    SectionCard(title = "失敗の通知") {
+        Text(
+            "ヘルス送信や位置の Drive アップロードが、再試行を使い切るか設定エラーで止まったときに端末へ知らせます。途中の再試行では出しません。通知をタップすると失敗した送信の一覧が開きます。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(state.notificationStateLabel, style = MaterialTheme.typography.bodyMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("失敗を通知する", style = MaterialTheme.typography.bodyLarge)
+            Switch(
+                checked = state.failureNotificationsEnabled,
+                onCheckedChange = onFailureNotifyToggle,
+            )
+        }
+        if (state.needsNotificationRuntimePermission && !state.notificationPermissionGranted) {
+            Button(onClick = onRequestNotificationPermission, modifier = Modifier.fillMaxWidth()) {
+                Text("通知を許可")
+            }
+        } else if (!state.systemNotificationsEnabled) {
+            Text(
+                "端末の設定でこのアプリの通知をオンにしてください。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -410,8 +472,8 @@ private fun SendCard(
 }
 
 @Composable
-private fun FailedQueueCard(entries: List<FailedSend>) {
-    SectionCard(title = "失敗した送信") {
+private fun FailedQueueCard(entries: List<FailedSend>, modifier: Modifier = Modifier) {
+    SectionCard(title = "失敗した送信", modifier = modifier) {
         if (entries.isEmpty()) {
             Text(
                 "未送信の失敗はありません。",
@@ -499,9 +561,13 @@ private fun LogRow(entry: SendLogEntry) {
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable () -> Unit) {
+private fun SectionCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(

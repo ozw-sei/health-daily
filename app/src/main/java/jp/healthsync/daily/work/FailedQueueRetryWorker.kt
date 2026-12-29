@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import jp.healthsync.daily.HealthSyncApp
+import jp.healthsync.daily.notify.FailureNotifier
 import jp.healthsync.daily.sync.SendKind
 import jp.healthsync.daily.sync.WorkDecision
 import jp.healthsync.daily.sync.decideQueueRetry
@@ -36,6 +37,7 @@ class FailedQueueRetryWorker(
         } catch (_: Exception) {
             WorkDecision.RETRY
         }
+        FailureNotifier.afterQueueRetry(applicationContext, decision)
         return when (decision) {
             WorkDecision.SUCCESS -> Result.success()
             WorkDecision.RETRY -> Result.retry()
