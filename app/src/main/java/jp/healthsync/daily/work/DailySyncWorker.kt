@@ -7,6 +7,7 @@ import androidx.work.WorkerParameters
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 import jp.healthsync.daily.HealthSyncApp
+import jp.healthsync.daily.notify.FailureNotifier
 import jp.healthsync.daily.summary.TOKYO
 import jp.healthsync.daily.sync.SendResult
 import jp.healthsync.daily.sync.WorkDecision
@@ -38,6 +39,7 @@ class DailySyncWorker(
                 FailedQueueRetryScheduler.enqueue(applicationContext)
             }
         }
+        FailureNotifier.afterHealthRun(applicationContext, decision)
         return when (decision) {
             WorkDecision.SUCCESS -> Result.success()
             WorkDecision.RETRY -> Result.retry()

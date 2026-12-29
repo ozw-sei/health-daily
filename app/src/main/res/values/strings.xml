@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">日次ヘルス</string>
+    <string name="failure_channel_name">送信エラー</string>
+    <string name="failure_retry_action">まとめて再送</string>
 </resources>

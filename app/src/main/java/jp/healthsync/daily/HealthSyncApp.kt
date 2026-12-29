@@ -8,6 +8,7 @@ import jp.healthsync.daily.location.LocationFix
 import jp.healthsync.daily.location.LocationSettings
 import jp.healthsync.daily.location.LocationStore
 import jp.healthsync.daily.location.LocationUploader
+import jp.healthsync.daily.notify.FailureNotifier
 import jp.healthsync.daily.net.WebhookClient
 import jp.healthsync.daily.settings.SettingsStore
 import jp.healthsync.daily.sync.FailedSendStore
@@ -40,5 +41,7 @@ class HealthSyncApp : Application() {
         if (graph.failedSends.list().isNotEmpty()) {
             FailedQueueRetryScheduler.enqueue(this)
         }
+        FailureNotifier.ensureChannel(this)
+        FailureNotifier.syncSettled(this)
     }
 }

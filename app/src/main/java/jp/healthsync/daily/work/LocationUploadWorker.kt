@@ -5,6 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import jp.healthsync.daily.HealthSyncApp
+import jp.healthsync.daily.notify.FailureNotifier
 import jp.healthsync.daily.sync.SendKind
 import jp.healthsync.daily.sync.WorkDecision
 import jp.healthsync.daily.sync.decideSync
@@ -33,6 +34,7 @@ class LocationUploadWorker(
         if (decision != WorkDecision.RETRY && graph.locationStore.daysNeedingUpload().isNotEmpty()) {
             FailedQueueRetryScheduler.enqueue(applicationContext)
         }
+        FailureNotifier.afterLocationRun(applicationContext, decision)
         val output = workDataOf(KEY_ERROR to lastError.orEmpty())
         return when (decision) {
             WorkDecision.SUCCESS -> Result.success()

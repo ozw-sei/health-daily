@@ -12,6 +12,8 @@ import jp.healthsync.daily.health.HealthAvailability
 import jp.healthsync.daily.health.HealthPermissions
 import jp.healthsync.daily.location.LocationController
 import jp.healthsync.daily.location.LocationPermissions
+import jp.healthsync.daily.notify.FailureNotifier
+import jp.healthsync.daily.notify.NotificationPermissions
 import jp.healthsync.daily.settings.AuthHeader
 import jp.healthsync.daily.settings.SendLogEntry
 import jp.healthsync.daily.settings.SyncSettings
@@ -59,6 +61,12 @@ data class SettingsUiState(
     val uploadingLocation: Boolean = false,
     val locationUploadResult: String? = null,
     val locationWorkStatus: List<String> = emptyList(),
+    val failureNotificationsEnabled: Boolean = true,
+    val notificationPermissionGranted: Boolean = true,
+    val systemNotificationsEnabled: Boolean = true,
+    val notificationStateLabel: String = "",
+    val needsNotificationRuntimePermission: Boolean = false,
+    val scrollToFailedQueue: Boolean = false,
 )
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
@@ -78,6 +86,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             loadSettings()
             refreshHealth()
             refreshLocation()
+            refreshNotifications()
         }
     }
 
@@ -110,6 +119,50 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+    }
+
+    fun refreshNotifications() {
+        val app = getApplication<Application>()
+        _state.update {
+            it.copy(
+                failureNotificationsEnabled = graph.settings.failureNotificationsEnabled(),
+                notificationPermissionGranted = NotificationPermissions.hasPostPermission(app),
+                systemNotificationsEnabled = NotificationPermissions.areEnabled(app),
+                notificationStateLabel = NotificationPermissions.stateLabel(app),
+                needsNotificationRuntimePermission = NotificationPermissions.needsRuntimePermission(),
+            )
+        }
+    }
+
+    fun setFailureNotificationsEnabled(enabled: Boolean) {
+        graph.settings.setFailureNotificationsEnabled(enabled)
+        if (!enabled) {
+            FailureNotifier.clearAll(getApplication())
+        } else {
+            FailureNotifier.syncSettled(getApplication())
+        }
+        _state.update {
+            it.copy(
+                failureNotificationsEnabled = enabled,
+                banner = if (enabled) "失敗の通知をオンにしました" else "失敗の通知をオフにしました",
+            )
+        }
+        refreshNotifications()
+    }
+
+    fun onNotificationPermissionResult() {
+        refreshNotifications()
+        if (graph.settings.failureNotificationsEnabled()) {
+            FailureNotifier.syncSettled(getApplication())
+        }
+    }
+
+    fun requestScrollToFailedQueue() {
+        _state.update { it.copy(scrollToFailedQueue = true) }
+    }
+
+    fun onFailedQueueShown() {
+        _state.update { it.copy(scrollToFailedQueue = false) }
     }
 
     fun refreshLocation() {
@@ -213,6 +266,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             if (!report.ok) {
                 FailedQueueRetryScheduler.enqueue(getApplication())
             }
+            FailureNotifier.syncSettled(getApplication())
             refreshLocation()
         }
     }
@@ -288,6 +342,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             scheduleQueueRetryIfNeeded()
+            FailureNotifier.syncSettled(getApplication())
             refreshLocation()
         }
     }
@@ -311,6 +366,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             it.copy(sending = false, logs = logs, failedSends = failed, banner = banner)
         }
         scheduleQueueRetryIfNeeded()
+        FailureNotifier.syncSettled(getApplication())
     }
 
     private fun scheduleQueueRetryIfNeeded() {
