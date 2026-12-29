@@ -2,4 +2,5 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="." />
     <exclude domain="file" path="location/" />
+    <exclude domain="file" path="failed-sends.txt" />
 </full-backup-content>

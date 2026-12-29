@@ -248,7 +248,7 @@ class BatchPlanTest {
             SendResult.HttpError(start.plusDays(offset.toLong()), 503, "unavailable")
         }
         assertEquals(
-            "2026-10-20〜2026-10-22（3日）の送信に失敗しました（HTTP 503）",
+            "2026-10-20〜2026-10-22（3日）の送信に失敗しました（HTTP 503 unavailable）",
             batchDetail(results),
         )
     }

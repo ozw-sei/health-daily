@@ -51,6 +51,12 @@ object HealthPermissions {
         if (background == HealthConnectFeatures.FEATURE_STATUS_AVAILABLE) {
             permissions += HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
         }
+        val history = client.features.getFeatureStatus(
+            HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY,
+        )
+        if (history == HealthConnectFeatures.FEATURE_STATUS_AVAILABLE) {
+            permissions += HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
+        }
         return permissions
     }
 }

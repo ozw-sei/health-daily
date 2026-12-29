@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import java.time.LocalDate
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -41,6 +42,28 @@ class SettingsStore(context: Context) {
             authHeaderName = name,
             authHeaderValue = prefs.getString(KEY_HEADER_VALUE, "").orEmpty(),
         )
+    }
+
+    fun historyGrantDate(): LocalDate? {
+        val raw = prefs.getString(KEY_HISTORY_GRANT, null) ?: return null
+        return runCatching { LocalDate.parse(raw) }.getOrNull()
+    }
+
+    fun rememberHistoryGrantDate(date: LocalDate) {
+        if (prefs.contains(KEY_HISTORY_GRANT)) return
+        prefs.edit().putString(KEY_HISTORY_GRANT, date.toString()).commit()
+    }
+
+    fun healthSendSucceeded(date: LocalDate): Boolean {
+        return prefs.getStringSet(KEY_HEALTH_OK, emptySet()).orEmpty().contains(date.toString())
+    }
+
+    fun markHealthSendSucceeded(dates: Collection<LocalDate>) {
+        if (dates.isEmpty()) return
+        val updated = prefs.getStringSet(KEY_HEALTH_OK, emptySet()).orEmpty().toMutableSet()
+        dates.forEach { updated += it.toString() }
+        val kept = updated.sorted().takeLast(MAX_HEALTH_OK).toSet()
+        prefs.edit().putStringSet(KEY_HEALTH_OK, kept).commit()
     }
 
     fun save(settings: SyncSettings) {
@@ -104,6 +127,9 @@ class SettingsStore(context: Context) {
         const val KEY_HEADER_NAME = "auth_header_name"
         const val KEY_HEADER_VALUE = "auth_header_value"
         const val KEY_LOG = "send_log"
+        const val KEY_HISTORY_GRANT = "history_grant_date"
+        const val KEY_HEALTH_OK = "health_send_ok"
+        const val MAX_HEALTH_OK = 60
         const val MAX_LOGS = 20
         const val MAX_DETAIL = 200
     }

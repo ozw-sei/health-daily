@@ -23,6 +23,7 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import java.time.LocalDate
 import jp.healthsync.daily.summary.DayInput
+import jp.healthsync.daily.sync.earliestReadableHealthDate
 import jp.healthsync.daily.summary.ExerciseInput
 import jp.healthsync.daily.summary.HeartAggregate
 import jp.healthsync.daily.summary.HydrationInput
@@ -46,6 +47,7 @@ data class HealthSnapshot(
     val grantedCount: Int,
     val requestedCount: Int,
     val backgroundGranted: Boolean?,
+    val historyGranted: Boolean?,
 )
 
 class HealthDailyReader(context: Context) {
@@ -68,6 +70,7 @@ class HealthDailyReader(context: Context) {
                 grantedCount = 0,
                 requestedCount = HealthPermissions.read.size,
                 backgroundGranted = null,
+                historyGranted = null,
             )
         }
         val client = HealthConnectClient.getOrCreate(appContext)
@@ -88,7 +91,34 @@ class HealthDailyReader(context: Context) {
             grantedCount = granted.count { it in HealthPermissions.read },
             requestedCount = HealthPermissions.read.size,
             backgroundGranted = backgroundGranted,
+            historyGranted = historyGranted(client, granted),
         )
+    }
+
+    /**
+     * Null means Health Connect can read the full history. Otherwise dates
+     * before the returned day are treated as unreadable and are not posted.
+     */
+    suspend fun earliestReadableDate(today: LocalDate = LocalDate.now(TOKYO)): LocalDate? {
+        if (availability() != HealthAvailability.Available) {
+            return earliestReadableHealthDate(today, historyGranted = false)
+        }
+        val client = HealthConnectClient.getOrCreate(appContext)
+        val granted = client.permissionController.getGrantedPermissions()
+        return earliestReadableHealthDate(today, historyGranted(client, granted), firstGrantDate = null)
+    }
+
+    private fun historyGranted(
+        client: HealthConnectClient,
+        granted: Set<String>,
+    ): Boolean? {
+        val feature = client.features.getFeatureStatus(
+            androidx.health.connect.client.HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY,
+        )
+        if (feature != androidx.health.connect.client.HealthConnectFeatures.FEATURE_STATUS_AVAILABLE) {
+            return null
+        }
+        return HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
     }
 
     suspend fun readDay(date: LocalDate): DayInput {
@@ -278,6 +308,8 @@ class HealthDailyReader(context: Context) {
             block()
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (denied: SecurityException) {
+            throw denied
         } catch (_: Exception) {
             null
         }

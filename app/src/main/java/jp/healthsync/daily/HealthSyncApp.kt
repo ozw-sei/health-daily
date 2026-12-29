@@ -10,18 +10,21 @@ import jp.healthsync.daily.location.LocationStore
 import jp.healthsync.daily.location.LocationUploader
 import jp.healthsync.daily.net.WebhookClient
 import jp.healthsync.daily.settings.SettingsStore
+import jp.healthsync.daily.sync.FailedSendStore
 import jp.healthsync.daily.sync.SyncCoordinator
+import jp.healthsync.daily.work.FailedQueueRetryScheduler
 import jp.healthsync.daily.work.SyncScheduler
 
 class AppGraph(context: android.content.Context) {
     val settings = SettingsStore(context)
     val health = HealthDailyReader(context)
     val webhook = WebhookClient()
-    val coordinator = SyncCoordinator(health, webhook, settings)
+    val failedSends = FailedSendStore(context)
+    val coordinator = SyncCoordinator(health, webhook, settings, failedSends)
     val locationSettings = LocationSettings(context)
     val locationStore = LocationStore(context)
     val locationFix = LocationFix(context)
-    val locationUploader = LocationUploader(context, locationStore, locationSettings)
+    val locationUploader = LocationUploader(context, locationStore, locationSettings, failedSends)
 }
 
 class HealthSyncApp : Application() {
@@ -33,5 +36,9 @@ class HealthSyncApp : Application() {
         graph = AppGraph(this)
         SyncScheduler.enqueue(this, ExistingWorkPolicy.KEEP)
         LocationController.sync(this)
+        graph.failedSends.syncLocation(graph.locationStore.daysNeedingUpload())
+        if (graph.failedSends.list().isNotEmpty()) {
+            FailedQueueRetryScheduler.enqueue(this)
+        }
     }
 }
