@@ -16,8 +16,13 @@ import jp.healthsync.daily.settings.AuthHeader
 import jp.healthsync.daily.settings.SendLogEntry
 import jp.healthsync.daily.settings.SyncSettings
 import jp.healthsync.daily.summary.TOKYO
+import jp.healthsync.daily.sync.DateRangeParse
+import jp.healthsync.daily.sync.FailedSend
+import jp.healthsync.daily.sync.SendKind
 import jp.healthsync.daily.sync.SendResult
+import jp.healthsync.daily.sync.parseDateRange
 import jp.healthsync.daily.sync.userMessage
+import jp.healthsync.daily.work.FailedQueueRetryScheduler
 import jp.healthsync.daily.work.LocationUploadScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,8 +41,12 @@ data class SettingsUiState(
     val grantedCount: Int = 0,
     val requestedCount: Int = HealthPermissions.read.size,
     val backgroundGranted: Boolean? = null,
+    val historyGranted: Boolean? = null,
     val sending: Boolean = false,
     val logs: List<SendLogEntry> = emptyList(),
+    val failedSends: List<FailedSend> = emptyList(),
+    val rangeStart: String = "",
+    val rangeEnd: String = "",
     val banner: String? = null,
     val locationEnabled: Boolean = false,
     val locationForegroundGranted: Boolean = false,
@@ -55,6 +64,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     init {
+        val today = LocalDate.now(TOKYO)
+        _state.update {
+            it.copy(
+                rangeStart = today.minusDays(20).toString(),
+                rangeEnd = today.minusDays(1).toString(),
+            )
+        }
         viewModelScope.launch {
             loadSettings()
             refreshHealth()
@@ -68,19 +84,26 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun onHeaderValueChange(value: String) = _state.update { it.copy(authHeaderValue = value, dirty = true) }
 
+    fun onRangeStartChange(value: String) = _state.update { it.copy(rangeStart = value) }
+
+    fun onRangeEndChange(value: String) = _state.update { it.copy(rangeEnd = value) }
+
     fun dismissBanner() = _state.update { it.copy(banner = null) }
 
     fun refreshHealth() {
         viewModelScope.launch {
             val snapshot = withContext(Dispatchers.IO) { graph.health.snapshot() }
             val logs = withContext(Dispatchers.IO) { graph.settings.logs() }
+            val failed = withContext(Dispatchers.IO) { currentQueue() }
             _state.update {
                 it.copy(
                     availability = snapshot.availability,
                     grantedCount = snapshot.grantedCount,
                     requestedCount = snapshot.requestedCount,
                     backgroundGranted = snapshot.backgroundGranted,
+                    historyGranted = snapshot.historyGranted,
                     logs = logs,
+                    failedSends = failed,
                 )
             }
         }
@@ -89,16 +112,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun refreshLocation() {
         viewModelScope.launch {
             val snapshot = withContext(Dispatchers.IO) { locationSnapshot() }
-            _state.update { it.copy(
-                locationEnabled = snapshot.locationEnabled,
-                locationForegroundGranted = snapshot.locationForegroundGranted,
-                locationBackgroundGranted = snapshot.locationBackgroundGranted,
-                lastRecordLabel = snapshot.lastRecordLabel,
-                lastUploadLabel = snapshot.lastUploadLabel,
-                lastUploadDetail = snapshot.lastUploadDetail,
-                driveConnected = snapshot.driveConnected,
-                pendingLocationDays = snapshot.pendingLocationDays,
-            ) }
+            val failed = withContext(Dispatchers.IO) { currentQueue() }
+            _state.update { current ->
+                current.copy(
+                    locationEnabled = snapshot.locationEnabled,
+                    locationForegroundGranted = snapshot.locationForegroundGranted,
+                    locationBackgroundGranted = snapshot.locationBackgroundGranted,
+                    lastRecordLabel = snapshot.lastRecordLabel,
+                    lastUploadLabel = snapshot.lastUploadLabel,
+                    lastUploadDetail = snapshot.lastUploadDetail,
+                    driveConnected = snapshot.driveConnected,
+                    pendingLocationDays = snapshot.pendingLocationDays,
+                    failedSends = failed,
+                )
+            }
         }
     }
 
@@ -176,15 +203,61 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _state.update { it.copy(sending = true, banner = "過去7日を送信しています…") }
             persist()
             val results = withContext(Dispatchers.IO) { graph.coordinator.sendRecentDays(7) }
-            val ok = results.count { it is SendResult.Ok }
+            finishSend(results, "過去7日: 成功 ${results.count { it is SendResult.Ok }} / 失敗 ${results.count { it !is SendResult.Ok }}")
+        }
+    }
+
+    fun sendDateRange() {
+        viewModelScope.launch {
+            if (_state.value.sending) return@launch
+            val today = LocalDate.now(TOKYO)
+            when (val parsed = parseDateRange(_state.value.rangeStart, _state.value.rangeEnd, today)) {
+                is DateRangeParse.Invalid -> {
+                    _state.update { it.copy(banner = parsed.message) }
+                }
+                is DateRangeParse.Ok -> {
+                    _state.update {
+                        it.copy(sending = true, banner = "${parsed.start}〜${parsed.end} を再送しています…")
+                    }
+                    persist()
+                    val results = withContext(Dispatchers.IO) {
+                        graph.coordinator.sendDateRange(parsed.start, parsed.end, today)
+                    }
+                    val ok = results.count { it is SendResult.Ok }
+                    finishSend(results, "${parsed.start}〜${parsed.end}: 成功 $ok / 失敗 ${results.size - ok}")
+                }
+            }
+        }
+    }
+
+    fun retryFailedSends() {
+        viewModelScope.launch {
+            if (_state.value.sending) return@launch
+            _state.update { it.copy(sending = true, banner = "失敗分をまとめて再送しています…") }
+            persist()
+            val health = withContext(Dispatchers.IO) { graph.coordinator.sendQueuedHealth() }
+            val locationKind = withContext(Dispatchers.IO) {
+                if (graph.locationStore.daysNeedingUpload().isEmpty()) {
+                    graph.failedSends.syncLocation(emptyList())
+                    SendKind.OK
+                } else {
+                    graph.locationUploader.uploadPending()
+                }
+            }
             val logs = withContext(Dispatchers.IO) { graph.settings.logs() }
+            val failed = withContext(Dispatchers.IO) { currentQueue() }
+            val healthOk = health.count { it is SendResult.Ok }
+            val locationLabel = if (locationKind == SendKind.OK) "位置は完了" else "位置は未完了"
             _state.update {
                 it.copy(
                     sending = false,
                     logs = logs,
-                    banner = "過去7日: 成功 $ok / 失敗 ${results.size - ok}",
+                    failedSends = failed,
+                    banner = "再送: ヘルス成功 $healthOk / ${health.size}、$locationLabel",
                 )
             }
+            scheduleQueueRetryIfNeeded()
+            refreshLocation()
         }
     }
 
@@ -196,11 +269,28 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _state.update { it.copy(sending = true, banner = "$date を送信しています…") }
             persist()
             val result = withContext(Dispatchers.IO) { graph.coordinator.sendDate(date) }
-            val logs = withContext(Dispatchers.IO) { graph.settings.logs() }
-            _state.update {
-                it.copy(sending = false, logs = logs, banner = result.userMessage())
-            }
+            finishSend(listOf(result), result.userMessage())
         }
+    }
+
+    private suspend fun finishSend(results: List<SendResult>, banner: String) {
+        val logs = withContext(Dispatchers.IO) { graph.settings.logs() }
+        val failed = withContext(Dispatchers.IO) { currentQueue() }
+        _state.update {
+            it.copy(sending = false, logs = logs, failedSends = failed, banner = banner)
+        }
+        scheduleQueueRetryIfNeeded()
+    }
+
+    private fun scheduleQueueRetryIfNeeded() {
+        if (graph.failedSends.list().isNotEmpty() || graph.locationStore.daysNeedingUpload().isNotEmpty()) {
+            FailedQueueRetryScheduler.enqueue(getApplication())
+        }
+    }
+
+    private fun currentQueue(): List<FailedSend> {
+        graph.failedSends.syncLocation(graph.locationStore.daysNeedingUpload())
+        return graph.failedSends.list()
     }
 
     private suspend fun persist() {

@@ -10,8 +10,8 @@ import jp.healthsync.daily.HealthSyncApp
 import jp.healthsync.daily.summary.TOKYO
 import jp.healthsync.daily.sync.SendResult
 import jp.healthsync.daily.sync.WorkDecision
-import jp.healthsync.daily.sync.decideSync
-import jp.healthsync.daily.sync.kind
+import jp.healthsync.daily.sync.decideSyncResults
+import jp.healthsync.daily.sync.uniqueDatesAscending
 import kotlinx.coroutines.CancellationException
 
 class DailySyncWorker(
@@ -21,17 +21,21 @@ class DailySyncWorker(
 
     override suspend fun doWork(): Result {
         val date = readDate()
+        val graph = (applicationContext as HealthSyncApp).graph
         val decision = try {
-            val graph = (applicationContext as HealthSyncApp).graph
-            val sent = graph.coordinator.sendDate(date)
-            decideSync(sent.kind(), runAttemptCount)
+            val dates = uniqueDatesAscending(listOf(date) + graph.failedSends.healthDates())
+            val sent = graph.coordinator.sendDates(dates)
+            decideSyncResults(sent, runAttemptCount)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            decideSync(SendResult.NetworkError(date, "").kind(), runAttemptCount)
+            decideSyncResults(listOf(SendResult.NetworkError(date, "")), runAttemptCount)
         }
         if (decision != WorkDecision.RETRY) {
             SyncScheduler.enqueue(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
+            if (graph.failedSends.healthDates().isNotEmpty()) {
+                FailedQueueRetryScheduler.enqueue(applicationContext)
+            }
         }
         return when (decision) {
             WorkDecision.SUCCESS -> Result.success()

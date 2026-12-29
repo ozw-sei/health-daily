@@ -47,6 +47,8 @@ import jp.healthsync.daily.health.HealthAvailability
 import jp.healthsync.daily.settings.SendLogEntry
 import jp.healthsync.daily.summary.TOKYO
 import jp.healthsync.daily.summary.describeNextSync
+import jp.healthsync.daily.sync.FailedSend
+import jp.healthsync.daily.sync.FailedSendKind
 
 @Composable
 fun SettingsRoute(
@@ -79,6 +81,10 @@ fun SettingsRoute(
                 onSendToday = viewModel::sendToday,
                 onSendYesterday = viewModel::sendYesterday,
                 onSendWeek = viewModel::sendLast7Days,
+                onRangeStartChange = viewModel::onRangeStartChange,
+                onRangeEndChange = viewModel::onRangeEndChange,
+                onSendRange = viewModel::sendDateRange,
+                onRetryFailed = viewModel::retryFailedSends,
                 onRequestPermissions = onRequestPermissions,
                 onInstallHealthConnect = onInstallHealthConnect,
                 onLocationToggle = onLocationToggle,
@@ -103,6 +109,10 @@ private fun SettingsScreen(
     onSendToday: () -> Unit,
     onSendYesterday: () -> Unit,
     onSendWeek: () -> Unit,
+    onRangeStartChange: (String) -> Unit,
+    onRangeEndChange: (String) -> Unit,
+    onSendRange: () -> Unit,
+    onRetryFailed: () -> Unit,
     onRequestPermissions: () -> Unit,
     onInstallHealthConnect: () -> Unit,
     onLocationToggle: (Boolean) -> Unit,
@@ -144,11 +154,16 @@ private fun SettingsScreen(
                 onSave = onSave,
             )
             SendCard(
-                sending = state.sending,
+                state = state,
                 onSendToday = onSendToday,
                 onSendYesterday = onSendYesterday,
                 onSendWeek = onSendWeek,
+                onRangeStartChange = onRangeStartChange,
+                onRangeEndChange = onRangeEndChange,
+                onSendRange = onSendRange,
+                onRetryFailed = onRetryFailed,
             )
+            FailedQueueCard(state.failedSends)
             LogCard(state.logs)
             Spacer(Modifier.height(12.dp))
         }
@@ -173,7 +188,12 @@ private fun HealthCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            "許可されなかった種類は送らず、JSON では null になります。21:00 の自動送信にはバックグラウンド読み取りが必要です。",
+            historyText(state.historyGranted),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            "許可されなかった種類は送らず、JSON では null になります。21:00 の自動送信にはバックグラウンド読み取りが必要です。30日より前の再送には履歴の読み取りが必要です。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -314,14 +334,19 @@ private fun WebhookCard(
 
 @Composable
 private fun SendCard(
-    sending: Boolean,
+    state: SettingsUiState,
     onSendToday: () -> Unit,
     onSendYesterday: () -> Unit,
     onSendWeek: () -> Unit,
+    onRangeStartChange: (String) -> Unit,
+    onRangeEndChange: (String) -> Unit,
+    onSendRange: () -> Unit,
+    onRetryFailed: () -> Unit,
 ) {
+    val sending = state.sending
     SectionCard(title = "送信") {
         Text(
-            "自動送信は ${describeNextSync(java.time.ZonedDateTime.now(TOKYO))} 頃です。圏外のときは接続後に送られ、サーバーエラーは間隔を空けて再試行します。複数日は最大3日ずつ、古い日から順に送ります。ボタンは保存してから送ります。",
+            "自動送信は ${describeNextSync(java.time.ZonedDateTime.now(TOKYO))} 頃です。圏外のときは接続後に送られ、サーバーエラーは間隔を空けて再試行します。失敗した日は成功するまでキューに残します。複数日は最大3日ずつ、古い日から順に送ります。ボタンは保存してから送ります。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -337,6 +362,79 @@ private fun SendCard(
         OutlinedButton(onClick = onSendWeek, enabled = !sending, modifier = Modifier.fillMaxWidth()) {
             Text("過去7日を送信")
         }
+        OutlinedTextField(
+            value = state.rangeStart,
+            onValueChange = onRangeStartChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("再送の開始日") },
+            placeholder = { Text("2026-12-09") },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = state.rangeEnd,
+            onValueChange = onRangeEndChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("再送の終了日") },
+            placeholder = { Text("2026-12-28") },
+            singleLine = true,
+        )
+        OutlinedButton(onClick = onSendRange, enabled = !sending, modifier = Modifier.fillMaxWidth()) {
+            Text("この期間のヘルスを再送")
+        }
+        Button(onClick = onRetryFailed, enabled = !sending, modifier = Modifier.fillMaxWidth()) {
+            Text("失敗分をまとめて再送")
+        }
+    }
+}
+
+@Composable
+private fun FailedQueueCard(entries: List<FailedSend>) {
+    SectionCard(title = "失敗した送信") {
+        if (entries.isEmpty()) {
+            Text(
+                "未送信の失敗はありません。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                "成功するまで残します。最後のエラーを見て、原因を直してからまとめて再送できます。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            entries.forEachIndexed { index, entry ->
+                if (index > 0) HorizontalDivider()
+                FailedQueueRow(entry)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FailedQueueRow(entry: FailedSend) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                if (entry.kind == FailedSendKind.HEALTH) "ヘルス ${entry.date}" else "位置 ${entry.date}",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Text(
+                entry.httpStatus?.let { "HTTP $it" } ?: "失敗",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        Text(
+            entry.lastError,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            "試行 ${entry.attempts} 回",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -404,6 +502,12 @@ private fun backgroundText(granted: Boolean?): String = when (granted) {
     true -> "バックグラウンド読み取り: 許可済み"
     false -> "バックグラウンド読み取り: 未許可"
     null -> "バックグラウンド読み取り: この端末では確認できません"
+}
+
+private fun historyText(granted: Boolean?): String = when (granted) {
+    true -> "履歴の読み取り: 許可済み"
+    false -> "履歴の読み取り: 未許可（30日より前は再送できません）"
+    null -> "履歴の読み取り: この端末では確認できません"
 }
 
 private fun statusLabel(entry: SendLogEntry): String {

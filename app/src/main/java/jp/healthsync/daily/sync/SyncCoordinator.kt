@@ -31,7 +31,14 @@ sealed class SendResult {
 
 fun SendResult.userMessage(): String = when (this) {
     is SendResult.Ok -> "$date を送信しました（HTTP $status）"
-    is SendResult.HttpError -> "$date の送信に失敗しました（HTTP $status）"
+    is SendResult.HttpError -> {
+        val detail = body.trim()
+        if (detail.isEmpty()) {
+            "$date の送信に失敗しました（HTTP $status）"
+        } else {
+            "$date の送信に失敗しました（HTTP $status $detail）"
+        }
+    }
     is SendResult.NetworkError -> "$date の送信に失敗しました。$message"
     is SendResult.ConfigError -> message
 }
@@ -47,15 +54,38 @@ class SyncCoordinator(
     private val health: HealthDailyReader,
     private val webhook: WebhookClient,
     private val settings: SettingsStore,
+    private val failedSends: FailedSendStore,
 ) {
     private val gate = Mutex()
 
     suspend fun sendDate(date: LocalDate): SendResult =
         gate.withLock { sendLocked(listOf(date)) }.single()
 
+    suspend fun sendDates(dates: List<LocalDate>): List<SendResult> =
+        gate.withLock { sendLocked(dates) }
+
     suspend fun sendRecentDays(days: Int, today: LocalDate = LocalDate.now(TOKYO)): List<SendResult> {
         val start = today.minusDays((days - 1).toLong())
         val dates = (0 until days).map { offset -> start.plusDays(offset.toLong()) }
+        return gate.withLock { sendLocked(dates) }
+    }
+
+    suspend fun sendDateRange(
+        start: LocalDate,
+        end: LocalDate,
+        today: LocalDate = LocalDate.now(TOKYO),
+    ): List<SendResult> {
+        val parsed = parseDateRange(start.toString(), end.toString(), today)
+        if (parsed is DateRangeParse.Invalid) {
+            return listOf(SendResult.ConfigError(start, parsed.message))
+        }
+        return gate.withLock { sendLocked(datesInclusive(start, end), today) }
+    }
+
+    /** Retries every health day still in the durable queue, oldest first. */
+    suspend fun sendQueuedHealth(): List<SendResult> {
+        val dates = failedSends.healthDates()
+        if (dates.isEmpty()) return emptyList()
         return gate.withLock { sendLocked(dates) }
     }
 
@@ -69,10 +99,13 @@ class SyncCoordinator(
      * or drop the later chunks. WorkManager retry still applies to the request
      * that failed, not to each day inside it.
      */
-    private suspend fun sendLocked(dates: List<LocalDate>): List<SendResult> {
+    private suspend fun sendLocked(
+        dates: List<LocalDate>,
+        today: LocalDate = LocalDate.now(TOKYO),
+    ): List<SendResult> {
         if (dates.isEmpty()) return emptyList()
         return try {
-            deliverAll(dates)
+            deliverAll(dates, today)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -82,7 +115,7 @@ class SyncCoordinator(
         }
     }
 
-    private suspend fun deliverAll(dates: List<LocalDate>): List<SendResult> {
+    private suspend fun deliverAll(dates: List<LocalDate>, today: LocalDate): List<SendResult> {
         val ready = when (val target = openDelivery()) {
             is DeliveryTarget.Rejected -> {
                 val results = uniqueDatesAscending(dates).map { SendResult.ConfigError(it, target.message) }
@@ -91,11 +124,19 @@ class SyncCoordinator(
             }
             is DeliveryTarget.Ready -> target
         }
-        val payloads = dates.map { date ->
+        val split = splitReadableDates(dates, health.earliestReadableDate(today))
+        val blocked = split.blocked.map { date ->
+            SendResult.ConfigError(date, UNREADABLE_HISTORY_ERROR)
+        }
+        if (blocked.isNotEmpty()) {
+            record(blocked)
+        }
+        if (split.readable.isEmpty()) return blocked
+        val payloads = split.readable.map { date ->
             val day = health.readDay(date)
             DatedPayload(date, DailySummaryJson.encode(SummaryAggregator.aggregate(day)))
         }
-        val results = mutableListOf<SendResult>()
+        val results = blocked.toMutableList<SendResult>()
         // One failed chunk must not stop the rest. Each POST is its own retry unit.
         for (batch in outboundBatches(payloads)) {
             val chunk = postBatch(ready, batch)
@@ -163,15 +204,17 @@ class SyncCoordinator(
         } else {
             "${dates.first()}..${dates.last()}"
         }
+        val at = OffsetDateTime.now(TOKYO).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
         settings.appendLog(
             SendLogEntry(
-                at = OffsetDateTime.now(TOKYO).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                at = at,
                 date = dateLabel,
                 status = status,
                 ok = results.all { it is SendResult.Ok },
                 detail = batchDetail(results),
             ),
         )
+        failedSends.applyHealthResults(results, at)
     }
 
     private fun errorResult(date: LocalDate, error: Exception): SendResult = when (error) {

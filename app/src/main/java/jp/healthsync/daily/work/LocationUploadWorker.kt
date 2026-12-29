@@ -17,14 +17,17 @@ class LocationUploadWorker(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        val graph = (applicationContext as HealthSyncApp).graph
         val decision = try {
-            val graph = (applicationContext as HealthSyncApp).graph
             val kind = withContext(Dispatchers.IO) { graph.locationUploader.uploadPending() }
             decideSync(kind, runAttemptCount)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             decideSync(SendKind.NETWORK, runAttemptCount)
+        }
+        if (decision != WorkDecision.RETRY && graph.locationStore.daysNeedingUpload().isNotEmpty()) {
+            FailedQueueRetryScheduler.enqueue(applicationContext)
         }
         return when (decision) {
             WorkDecision.SUCCESS -> Result.success()

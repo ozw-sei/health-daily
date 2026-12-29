@@ -24,4 +24,29 @@ class SyncPolicyTest {
         assertEquals(WorkDecision.FAILURE, decideSync(httpKind(500), 4))
         assertEquals(WorkDecision.FAILURE, decideSync(SendKind.NETWORK, 4))
     }
+
+    @Test
+    fun mixedResults_retryIfAnyTransientFailureRemains() {
+        val day = java.time.LocalDate.of(2026, 12, 9)
+        val next = day.plusDays(1)
+        assertEquals(
+            WorkDecision.SUCCESS,
+            decideSyncResults(listOf(SendResult.Ok(day, 200), SendResult.Ok(next, 200)), 0),
+        )
+        assertEquals(
+            WorkDecision.RETRY,
+            decideSyncResults(
+                listOf(SendResult.Ok(day, 200), SendResult.HttpError(next, 503, "down")),
+                0,
+            ),
+        )
+        assertEquals(
+            WorkDecision.FAILURE,
+            decideSyncResults(listOf(SendResult.HttpError(day, 401, "denied")), 0),
+        )
+        assertEquals(
+            WorkDecision.FAILURE,
+            decideSyncResults(listOf(SendResult.NetworkError(day, "offline")), 4),
+        )
+    }
 }

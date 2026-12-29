@@ -114,7 +114,14 @@ fun batchDetail(results: List<SendResult>): String {
     val span = "${dates.first()}〜${dates.last()}（${dates.size}日）"
     return when (val head = results.first()) {
         is SendResult.Ok -> "${span}を送信しました（HTTP ${head.status}）"
-        is SendResult.HttpError -> "${span}の送信に失敗しました（HTTP ${head.status}）"
+        is SendResult.HttpError -> {
+            val body = head.body.trim()
+            if (body.isEmpty()) {
+                "${span}の送信に失敗しました（HTTP ${head.status}）"
+            } else {
+                "${span}の送信に失敗しました（HTTP ${head.status} $body）"
+            }
+        }
         is SendResult.NetworkError -> "${span}の送信に失敗しました。${head.message}"
         is SendResult.ConfigError -> head.message
     }
