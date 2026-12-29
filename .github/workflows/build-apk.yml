@@ -40,6 +40,11 @@ jobs:
       - name: Install Android SDK
         run: sdkmanager "platforms;android-37.2" "build-tools;36.0.0"
 
+      - name: Unit tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew test --stacktrace
+
       - name: Assemble debug APK
         run: |
           chmod +x ./gradlew

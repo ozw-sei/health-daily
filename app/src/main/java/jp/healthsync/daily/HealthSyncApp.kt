@@ -3,6 +3,11 @@ package jp.healthsync.daily
 import android.app.Application
 import androidx.work.ExistingWorkPolicy
 import jp.healthsync.daily.health.HealthDailyReader
+import jp.healthsync.daily.location.LocationController
+import jp.healthsync.daily.location.LocationFix
+import jp.healthsync.daily.location.LocationSettings
+import jp.healthsync.daily.location.LocationStore
+import jp.healthsync.daily.location.LocationUploader
 import jp.healthsync.daily.net.WebhookClient
 import jp.healthsync.daily.settings.SettingsStore
 import jp.healthsync.daily.sync.SyncCoordinator
@@ -13,6 +18,10 @@ class AppGraph(context: android.content.Context) {
     val health = HealthDailyReader(context)
     val webhook = WebhookClient()
     val coordinator = SyncCoordinator(health, webhook, settings)
+    val locationSettings = LocationSettings(context)
+    val locationStore = LocationStore(context)
+    val locationFix = LocationFix(context)
+    val locationUploader = LocationUploader(context, locationStore, locationSettings)
 }
 
 class HealthSyncApp : Application() {
@@ -23,5 +32,6 @@ class HealthSyncApp : Application() {
         super.onCreate()
         graph = AppGraph(this)
         SyncScheduler.enqueue(this, ExistingWorkPolicy.KEEP)
+        LocationController.sync(this)
     }
 }

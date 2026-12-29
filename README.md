@@ -4,6 +4,8 @@
 
 取れなかった項目は `null` のまま送ります。権限が一部だけのときも、Health Connect が無いときも、送れる分だけ送ります。睡眠は、その日（日本時間）に終わったセッションです。自動送信は毎日 21:00（Asia/Tokyo）です。
 
+位置の記録は別系統です。オンにすると約5分ごとに端末内へ点を残し、約3時間ごとに自分の Google Drive へ、日本時間の日付ごとの JSONL を上げます。位置は webhook には送りません。
+
 ## リクエストの形
 
 1回の POST は最大3日です。今日、昨日、21:00 の自動送信は1日なので POST は1回です。過去7日は、古い日から最大3日ずつ（3日・3日・1日）に分けて順番に送ります。1日分が大きく、3日まとめると 16 KiB を超えるときは、さらに少ない日数になります。ボディは次の形です。
@@ -58,6 +60,53 @@ Obtainium は、このリポジトリの GitHub Releases を追跡してイン�
 `versionName` はタグから先頭の `v` を除いた値です。`versionCode` は `X*1000000 + Y*10000 + Z*100 + 99` です。どちらも CI が渡すので、リリースのたびにソースは書き換えません。手元のビルドは versionName `1.0.0`、versionCode `1` のままです。
 
 署名鍵は Actions のシークレット `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` です。どれか無いとリリースは失敗します。デバッグ鍵にはフォールバックしません。キーストアはリポジトリに入れません。
+
+## 位置の記録
+
+設定画面の「位置を記録する」をオンにすると、前景サービスが balanced power の位置を約5分間隔で取り、アプリ専用領域の日次 JSONL に追記します。各行は次の形です。座標の実例はリポジトリに置きません。
+
+```json
+{"timestamp":"2026-12-29T14:30:00+09:00","lat":35.0,"lon":139.0,"accuracy_m":12.5,"provider":"fused"}
+```
+
+`speed_mps` は端末が速度を返したときだけ付きます。同じ日本時間の日の再アップロードは、Drive 上の `YYYY-MM-DD.jsonl` を置き換えます。ファイルは `health-daily/location/` に作ります。アップロードが確認できるまで端末内の点は残し、アップロード済みの日は 14 日後に端末から消します。未アップロードの日は消しません。
+
+Drive の権限は `https://www.googleapis.com/auth/drive.file` だけです。アプリが作ったファイル以外は見えません。アクセストークンは保存せず、アップロードのたびに Google Play 開発者サービスから取ります。
+
+電池のため、位置は高精度 GPS ではなく balanced power を使い、最大約10分までまとめて受け取ります。Doze やプロセス終了のあとは、15分ごとの watchdog と再起動後の再開で記録を続けます。画面には最終記録時刻と最終アップロード時刻が出ます。
+
+### Google Cloud で OAuth クライアントを作る
+
+アプリにクライアント ID や秘密鍵は入れません。所有者の Google アカウントで、次を一度だけ行います。
+
+1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作るか、既存のプロジェクトを開きます。
+2. **API とサービス** → **ライブラリ** で **Google Drive API** を有効にします。
+3. **Google Auth Platform**（以前の OAuth 同意画面）を開きます。User type は **外部** で構いません。公開ステータスが **テスト** のあいだは、使う Google アカウントをテストユーザーに追加します。
+4. データアクセス（スコープ）に `https://www.googleapis.com/auth/drive.file` を追加します。`drive` や `drive.readonly` は付けません。
+5. **クライアント** で **Android** クライアントを作ります。パッケージ名は `jp.healthsync.daily` です。
+6. SHA-1 を入れます。リリース APK を入れるなら、リリース用キーストアの SHA-1 です。
+
+```bash
+keytool -list -v -keystore /path/to/release.keystore -alias YOUR_ALIAS
+```
+
+Actions のデバッグ APK は実行ごとにデバッグ鍵が変わるので、Drive 接続の確認には向きません。手元の debug ビルドで試すときは、その debug.keystore の SHA-1 を別クライアントとして追加します。
+
+```bash
+keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
+```
+
+7. ウェブアプリケーションのクライアント ID は、このアプリの端末内アップロードには不要です。バックエンドもリフレッシュトークンも使いません。
+
+### 端末での許可
+
+1. アプリを開き、「位置を記録する」をオンにします。
+2. 位置情報を許可します。可能なら正確な位置を選びます。
+3. 通知の許可を求められたら許可します。記録中は常駐通知が出ます。
+4. 「位置情報を常に許可する」から、アプリの権限で位置を **常に許可** にします。Android 11 以降は設定画面で選びます。
+5. 「Google Drive に接続」を押し、自分のアカウントで `drive.file` を許可します。
+6. 必要なら電池の最適化からこのアプリを外します。外さないと、メーカーによっては記録やアップロードが遅れます。
+7. 「今すぐアップロード」で、Drive に `health-daily/location/YYYY-MM-DD.jsonl` ができることを確認します。
 
 ## 設定はアプリの中で入れる
 
