@@ -23,7 +23,7 @@ class FailedQueueRetryWorker(
     override suspend fun doWork(): Result {
         val graph = (applicationContext as HealthSyncApp).graph
         val decision = try {
-            val health = graph.coordinator.sendQueuedHealth()
+            val health = graph.coordinator.sendQueuedHealth(requireBackgroundRead = true)
             val location = if (graph.locationStore.daysNeedingUpload().isEmpty()) {
                 graph.failedSends.syncLocation(emptyList())
                 SendKind.OK

@@ -71,7 +71,12 @@ class LocationStore(
 
     fun recordUploadFailure(detail: String) = synchronized(lock) {
         val state = readStateUnlocked()
-        writeStateUnlocked(state.copy(lastUploadDetail = detail.take(200)))
+        writeStateUnlocked(state.copy(lastUploadDetail = detail.take(400)))
+    }
+
+    fun recordUploadSuccess(detail: String) = synchronized(lock) {
+        val state = readStateUnlocked()
+        writeStateUnlocked(state.copy(lastUploadDetail = detail.take(400)))
     }
 
     fun pruneUploaded(today: LocalDate = LocalDate.now(TOKYO)) = synchronized(lock) {

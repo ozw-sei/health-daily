@@ -11,7 +11,6 @@ import jp.healthsync.daily.summary.TOKYO
 import jp.healthsync.daily.sync.SendResult
 import jp.healthsync.daily.sync.WorkDecision
 import jp.healthsync.daily.sync.decideSyncResults
-import jp.healthsync.daily.sync.uniqueDatesAscending
 import kotlinx.coroutines.CancellationException
 
 class DailySyncWorker(
@@ -23,12 +22,14 @@ class DailySyncWorker(
         val date = readDate()
         val graph = (applicationContext as HealthSyncApp).graph
         val decision = try {
-            val dates = uniqueDatesAscending(listOf(date) + graph.failedSends.healthDates())
-            val sent = graph.coordinator.sendDates(dates)
-            decideSyncResults(sent, runAttemptCount)
+            val sent = graph.coordinator.sendDailyCatchUp(date, runAttemptCount)
+            if (sent.isEmpty()) WorkDecision.SUCCESS else decideSyncResults(sent, runAttemptCount)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            graph.failedSends.applyHealthResults(
+                listOf(SendResult.NetworkError(date, "自動送信に失敗しました")),
+            )
             decideSyncResults(listOf(SendResult.NetworkError(date, "")), runAttemptCount)
         }
         if (decision != WorkDecision.RETRY) {

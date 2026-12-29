@@ -23,7 +23,7 @@ import jp.healthsync.daily.sync.SendResult
 import jp.healthsync.daily.sync.parseDateRange
 import jp.healthsync.daily.sync.userMessage
 import jp.healthsync.daily.work.FailedQueueRetryScheduler
-import jp.healthsync.daily.work.LocationUploadScheduler
+import jp.healthsync.daily.work.LocationUploadWorkStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +56,9 @@ data class SettingsUiState(
     val lastUploadDetail: String? = null,
     val driveConnected: Boolean = false,
     val pendingLocationDays: Int = 0,
+    val uploadingLocation: Boolean = false,
+    val locationUploadResult: String? = null,
+    val locationWorkStatus: List<String> = emptyList(),
 )
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
@@ -123,6 +126,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     lastUploadDetail = snapshot.lastUploadDetail,
                     driveConnected = snapshot.driveConnected,
                     pendingLocationDays = snapshot.pendingLocationDays,
+                    locationWorkStatus = snapshot.locationWorkStatus,
                     failedSends = failed,
                 )
             }
@@ -131,6 +135,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun onPermissionsResult(granted: Set<String>) {
         val count = granted.count { it in HealthPermissions.read }
+        if (count > 0) {
+            graph.settings.rememberHistoryGrantDate(LocalDate.now(TOKYO))
+        }
         _state.update { it.copy(banner = "読み取り権限を $count 件許可しました") }
         refreshHealth()
     }
@@ -173,15 +180,36 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     banner = if (ok) "Google Drive に接続しました" else "Google Drive の接続が完了しませんでした",
                 )
             }
-            if (ok) LocationUploadScheduler.enqueueNow(getApplication())
+            if (ok) uploadLocationNow()
             refreshLocation()
         }
     }
 
     fun uploadLocationNow() {
         viewModelScope.launch {
-            LocationUploadScheduler.enqueueNow(getApplication())
-            _state.update { it.copy(banner = "位置ファイルのアップロードを予約しました") }
+            if (_state.value.uploadingLocation) return@launch
+            _state.update {
+                it.copy(
+                    uploadingLocation = true,
+                    locationUploadResult = "位置ファイルをアップロードしています…",
+                    banner = "位置ファイルをアップロードしています…",
+                )
+            }
+            val report = withContext(Dispatchers.IO) { graph.locationUploader.uploadPendingReport() }
+            val work = withContext(Dispatchers.IO) {
+                LocationUploadWorkStatus.read(getApplication(), graph.locationStore.lastUploadDetail())
+                    .map { it.screenText() }
+            }
+            val failed = withContext(Dispatchers.IO) { currentQueue() }
+            _state.update {
+                it.copy(
+                    uploadingLocation = false,
+                    locationUploadResult = report.screenText(),
+                    locationWorkStatus = work,
+                    failedSends = failed,
+                    banner = report.screenText(),
+                )
+            }
             refreshLocation()
         }
     }
@@ -328,15 +356,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private fun locationSnapshot(): SettingsUiState {
         val app = getApplication<Application>()
+        val lastError = graph.locationStore.lastUploadDetail()
         return SettingsUiState(
             locationEnabled = graph.locationSettings.isEnabled(),
             locationForegroundGranted = LocationPermissions.hasForeground(app),
             locationBackgroundGranted = LocationPermissions.hasBackground(app),
             lastRecordLabel = formatInstant(graph.locationStore.lastRecordAt(), "まだ記録がありません"),
             lastUploadLabel = formatInstant(graph.locationStore.lastUploadAt(), "まだアップロードしていません"),
-            lastUploadDetail = graph.locationStore.lastUploadDetail(),
+            lastUploadDetail = lastError,
             driveConnected = graph.locationSettings.isDriveConnected(),
             pendingLocationDays = graph.locationStore.pendingDayCount(),
+            locationWorkStatus = LocationUploadWorkStatus.read(app, lastError).map { it.screenText() },
         )
     }
 

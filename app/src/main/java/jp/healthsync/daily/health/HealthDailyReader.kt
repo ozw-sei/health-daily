@@ -105,7 +105,7 @@ class HealthDailyReader(context: Context) {
         }
         val client = HealthConnectClient.getOrCreate(appContext)
         val granted = client.permissionController.getGrantedPermissions()
-        return earliestReadableHealthDate(today, historyGranted(client, granted) == true)
+        return earliestReadableHealthDate(today, historyGranted(client, granted), firstGrantDate = null)
     }
 
     private fun historyGranted(
@@ -308,6 +308,8 @@ class HealthDailyReader(context: Context) {
             block()
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (denied: SecurityException) {
+            throw denied
         } catch (_: Exception) {
             null
         }

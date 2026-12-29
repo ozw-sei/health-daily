@@ -1,7 +1,6 @@
 package jp.healthsync.daily.location
 
 import android.content.Context
-import java.io.IOException
 import java.time.Instant
 import jp.healthsync.daily.drive.DriveAuth
 import jp.healthsync.daily.drive.DriveAuthResult
@@ -18,24 +17,41 @@ class LocationUploader(
     private val failedSends: FailedSendStore,
     private val drive: DriveClient = DriveClient(),
 ) {
-    fun uploadPending(now: Instant = Instant.now()): SendKind {
+    private val lock = Any()
+
+    fun uploadPending(now: Instant = Instant.now()): SendKind = uploadPendingReport(now).kind
+
+    fun uploadPendingReport(now: Instant = Instant.now()): LocationUploadReport = synchronized(lock) {
         val pending = planDayUploads(store)
         if (pending.isEmpty()) {
             store.pruneUploaded()
             failedSends.syncLocation(emptyList())
-            return SendKind.OK
+            return LocationUploadReport(
+                ok = true,
+                kind = SendKind.OK,
+                uploaded = emptyList(),
+                httpStatus = null,
+                driveBody = null,
+                exceptionMessage = null,
+                message = "アップロードする位置ファイルはありません",
+            )
         }
         failedSends.syncLocation(pending.map { it.date })
         val token = when (val auth = DriveAuth.authorizeBlocking(context)) {
             is DriveAuthResult.Token -> auth.accessToken
             is DriveAuthResult.NeedsConsent -> {
                 settings.setDriveConnected(false)
-                rememberLocationFailure("Google Drive の再接続が必要です")
-                return SendKind.CONFIG
+                return failReport(
+                    kind = SendKind.CONFIG,
+                    message = "Google Drive の再接続が必要です",
+                )
             }
             is DriveAuthResult.Failed -> {
-                rememberLocationFailure(auth.message)
-                return SendKind.NETWORK
+                return failReport(
+                    kind = SendKind.NETWORK,
+                    message = auth.message,
+                    exceptionMessage = auth.message,
+                )
             }
         }
         return try {
@@ -48,55 +64,92 @@ class LocationUploader(
                     return try {
                         uploadWithToken(retry.accessToken, pending, now)
                     } catch (retryError: Exception) {
-                        fail(retryError)
+                        failReport(retryError)
                     }
                 }
                 settings.setDriveConnected(false)
-                rememberLocationFailure("Google Drive の再接続が必要です")
-                SendKind.CONFIG
+                failReport(
+                    kind = SendKind.CONFIG,
+                    message = "Google Drive の再接続が必要です",
+                    httpStatus = 401,
+                    driveBody = error.body,
+                    exceptionMessage = error.message,
+                )
             } else {
-                fail(error)
+                failReport(error)
             }
         } catch (error: Exception) {
-            fail(error)
+            failReport(error)
         }
     }
 
-    private fun uploadWithToken(token: String, pending: List<DayUpload>, now: Instant): SendKind {
+    private fun uploadWithToken(token: String, pending: List<DayUpload>, now: Instant): LocationUploadReport {
         val healthFolder = drive.ensureFolder(token, LOCATION_DRIVE_ROOT, DriveClient.ROOT)
         settings.setFolderId("root", healthFolder.id)
         val locationFolder = drive.ensureFolder(token, LOCATION_DRIVE_FOLDER, healthFolder.id)
         settings.setFolderId("location", locationFolder.id)
+        val uploaded = mutableListOf<UploadedDayFile>()
         for (day in pending) {
-            val uploaded = drive.upsertDayFile(
+            val file = drive.upsertDayFile(
                 accessToken = token,
                 folderId = locationFolder.id,
                 fileName = day.fileName,
                 content = day.content,
                 knownFileId = settings.fileId(day.date.toString()),
             )
-            settings.setFileId(day.date.toString(), uploaded.id)
+            settings.setFileId(day.date.toString(), file.id)
             store.markUploaded(day.date, now, day.content)
             failedSends.syncLocation(store.daysNeedingUpload())
+            uploaded += UploadedDayFile(day.date, day.fileName)
         }
         settings.setDriveConnected(true)
         store.pruneUploaded()
         failedSends.syncLocation(store.daysNeedingUpload())
-        return SendKind.OK
+        val report = LocationUploadReport(
+            ok = true,
+            kind = SendKind.OK,
+            uploaded = uploaded,
+            httpStatus = null,
+            driveBody = null,
+            exceptionMessage = null,
+            message = "",
+        )
+        store.recordUploadSuccess(report.screenText())
+        return report.copy(message = report.screenText())
     }
 
-    private fun fail(error: Exception): SendKind {
-        val status = (error as? DriveHttpException)?.status
-        val message = when (error) {
-            is DriveHttpException -> "Drive HTTP ${error.status}"
-            else -> error.message ?: "アップロードに失敗しました"
-        }
-        rememberLocationFailure(message, status)
-        return when (error) {
-            is DriveHttpException -> httpKind(error.status)
-            is IOException -> SendKind.NETWORK
-            else -> SendKind.NETWORK
-        }
+    private fun failReport(error: Exception): LocationUploadReport {
+        val http = error as? DriveHttpException
+        return failReport(
+            kind = when (error) {
+                is DriveHttpException -> httpKind(error.status)
+                else -> SendKind.NETWORK
+            },
+            message = error.message ?: "アップロードに失敗しました",
+            httpStatus = http?.status,
+            driveBody = http?.body,
+            exceptionMessage = error.message ?: error.javaClass.simpleName,
+        )
+    }
+
+    private fun failReport(
+        kind: SendKind,
+        message: String,
+        httpStatus: Int? = null,
+        driveBody: String? = null,
+        exceptionMessage: String? = null,
+    ): LocationUploadReport {
+        val report = LocationUploadReport(
+            ok = false,
+            kind = kind,
+            uploaded = emptyList(),
+            httpStatus = httpStatus,
+            driveBody = driveBody,
+            exceptionMessage = exceptionMessage ?: message,
+            message = message,
+        )
+        rememberLocationFailure(report.screenText(), httpStatus)
+        return report.copy(message = report.screenText())
     }
 
     private fun rememberLocationFailure(message: String, httpStatus: Int? = null) {

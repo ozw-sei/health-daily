@@ -28,4 +28,18 @@ class DriveQueryTest {
         assertTrue(mediaAt > metadataAt)
         assertTrue(body.contains(DriveMultipart.BOUNDARY))
     }
+
+    @Test
+    fun multipart_closesWithCrlfEvenWhenJsonlEndsWithNewline() {
+        val jsonl = "{\"timestamp\":\"2026-12-29T14:30:00+09:00\",\"lat\":35.0}\n"
+        val body = String(DriveMultipart.body("{\"name\":\"2026-12-29.jsonl\"}", jsonl, "application/x-ndjson"), Charsets.UTF_8)
+        val close = "\r\n--${DriveMultipart.BOUNDARY}--"
+        assertTrue(jsonl.endsWith("\n"))
+        assertTrue(body.contains(jsonl + close))
+        assertTrue(body.endsWith("--${DriveMultipart.BOUNDARY}--\r\n"))
+        assertEquals(
+            "Drive HTTP 400 malformed",
+            driveErrorMessage(400, "malformed"),
+        )
+    }
 }

@@ -118,9 +118,29 @@ fun datesInclusive(start: LocalDate, end: LocalDate): List<LocalDate> {
     return (0..days).map { offset -> start.plusDays(offset.toLong()) }
 }
 
-fun earliestReadableHealthDate(today: LocalDate, historyGranted: Boolean): LocalDate? {
-    if (historyGranted) return null
-    return today.minusDays(HEALTH_CONNECT_HISTORY_DAYS)
+/**
+ * History permission lifts the limit. If the feature is unavailable, do not
+ * invent a denial. Without permission, Health Connect keeps data from 30 days
+ * before the first grant, not a rolling window that moves every day.
+ */
+fun earliestReadableHealthDate(
+    today: LocalDate,
+    historyGranted: Boolean?,
+    firstGrantDate: LocalDate? = null,
+): LocalDate? {
+    if (historyGranted != false) return null
+    val anchor = firstGrantDate ?: return null
+    return anchor.minusDays(HEALTH_CONNECT_HISTORY_DAYS)
+}
+
+fun dailySyncDates(
+    scheduled: LocalDate,
+    queued: List<LocalDate>,
+    runAttemptCount: Int,
+): List<LocalDate> {
+    val remaining = uniqueDatesAscending(queued)
+    if (runAttemptCount > 0) return remaining
+    return uniqueDatesAscending(listOf(scheduled) + remaining)
 }
 
 data class ReadableSplit(

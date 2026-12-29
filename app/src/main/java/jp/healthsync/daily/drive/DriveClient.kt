@@ -15,7 +15,11 @@ data class DriveFileRef(
     val name: String,
 )
 
-class DriveHttpException(val status: Int, message: String) : IOException(message)
+class DriveHttpException(
+    val status: Int,
+    val body: String,
+    message: String,
+) : IOException(message)
 
 /**
  * Drive REST v3 with the drive.file scope. The app can only see files it created.
@@ -148,7 +152,11 @@ class DriveClient(
         http.newCall(authed).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw DriveHttpException(response.code, "Drive HTTP ${response.code}")
+                throw DriveHttpException(
+                    status = response.code,
+                    body = body,
+                    message = driveErrorMessage(response.code, body),
+                )
             }
             return body
         }
@@ -160,4 +168,9 @@ class DriveClient(
         const val JSONL_MIME = "application/x-ndjson"
         private val JSON = "application/json; charset=utf-8".toMediaType()
     }
+}
+
+fun driveErrorMessage(status: Int, body: String): String {
+    val detail = body.replace("\n", " ").trim().take(240)
+    return if (detail.isEmpty()) "Drive HTTP $status" else "Drive HTTP $status $detail"
 }

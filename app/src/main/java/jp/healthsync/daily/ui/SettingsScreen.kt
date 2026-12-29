@@ -258,6 +258,24 @@ private fun LocationCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        state.locationWorkStatus.forEach { line ->
+            Text(
+                line,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!state.locationUploadResult.isNullOrBlank()) {
+            Text(
+                state.locationUploadResult,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+        if (state.uploadingLocation) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
         Text(
             if (state.driveConnected) "Google Drive: 接続済み" else "Google Drive: 未接続",
             style = MaterialTheme.typography.bodyMedium,
@@ -270,7 +288,11 @@ private fun LocationCard(
         Button(onClick = onConnectDrive, modifier = Modifier.fillMaxWidth()) {
             Text("Google Drive に接続")
         }
-        OutlinedButton(onClick = onUploadNow, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = onUploadNow,
+            enabled = !state.uploadingLocation,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Text("今すぐアップロード")
         }
     }

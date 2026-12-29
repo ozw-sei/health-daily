@@ -61,8 +61,10 @@ class SyncCoordinator(
     suspend fun sendDate(date: LocalDate): SendResult =
         gate.withLock { sendLocked(listOf(date)) }.single()
 
-    suspend fun sendDates(dates: List<LocalDate>): List<SendResult> =
-        gate.withLock { sendLocked(dates) }
+    suspend fun sendDates(
+        dates: List<LocalDate>,
+        requireBackgroundRead: Boolean = false,
+    ): List<SendResult> = gate.withLock { sendLocked(dates, requireBackgroundRead = requireBackgroundRead) }
 
     suspend fun sendRecentDays(days: Int, today: LocalDate = LocalDate.now(TOKYO)): List<SendResult> {
         val start = today.minusDays((days - 1).toLong())
@@ -83,10 +85,27 @@ class SyncCoordinator(
     }
 
     /** Retries every health day still in the durable queue, oldest first. */
-    suspend fun sendQueuedHealth(): List<SendResult> {
-        val dates = failedSends.healthDates()
-        if (dates.isEmpty()) return emptyList()
-        return gate.withLock { sendLocked(dates) }
+    suspend fun sendQueuedHealth(requireBackgroundRead: Boolean = false): List<SendResult> {
+        return gate.withLock {
+            val dates = failedSends.healthDates()
+            if (dates.isEmpty()) emptyList() else sendLocked(dates, requireBackgroundRead = requireBackgroundRead)
+        }
+    }
+
+    /**
+     * First attempt sends [scheduled] plus the queue. Later WorkManager attempts
+     * send only days still queued, so a day that already succeeded is not posted again.
+     * Queue dates are read under the same mutex that performs the POST.
+     */
+    suspend fun sendDailyCatchUp(
+        scheduled: LocalDate,
+        runAttemptCount: Int,
+        requireBackgroundRead: Boolean = true,
+    ): List<SendResult> {
+        return gate.withLock {
+            val dates = dailySyncDates(scheduled, failedSends.healthDates(), runAttemptCount)
+            if (dates.isEmpty()) emptyList() else sendLocked(dates, requireBackgroundRead = requireBackgroundRead)
+        }
     }
 
     /**
@@ -102,10 +121,11 @@ class SyncCoordinator(
     private suspend fun sendLocked(
         dates: List<LocalDate>,
         today: LocalDate = LocalDate.now(TOKYO),
+        requireBackgroundRead: Boolean = false,
     ): List<SendResult> {
         if (dates.isEmpty()) return emptyList()
         return try {
-            deliverAll(dates, today)
+            deliverAll(dates, today, requireBackgroundRead)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -115,7 +135,11 @@ class SyncCoordinator(
         }
     }
 
-    private suspend fun deliverAll(dates: List<LocalDate>, today: LocalDate): List<SendResult> {
+    private suspend fun deliverAll(
+        dates: List<LocalDate>,
+        today: LocalDate,
+        requireBackgroundRead: Boolean,
+    ): List<SendResult> {
         val ready = when (val target = openDelivery()) {
             is DeliveryTarget.Rejected -> {
                 val results = uniqueDatesAscending(dates).map { SendResult.ConfigError(it, target.message) }
@@ -124,7 +148,22 @@ class SyncCoordinator(
             }
             is DeliveryTarget.Ready -> target
         }
-        val split = splitReadableDates(dates, health.earliestReadableDate(today))
+        if (requireBackgroundRead && health.snapshot().backgroundGranted == false) {
+            val results = uniqueDatesAscending(dates).map {
+                SendResult.ConfigError(
+                    it,
+                    "バックグラウンド読み取りが未許可のため、読めないデータを空のまま送らずキューに残します。",
+                )
+            }
+            record(results)
+            return results
+        }
+        val earliest = earliestReadableHealthDate(
+            today = today,
+            historyGranted = health.snapshot().historyGranted,
+            firstGrantDate = settings.historyGrantDate(),
+        )
+        val split = splitReadableDates(dates, earliest)
         val blocked = split.blocked.map { date ->
             SendResult.ConfigError(date, UNREADABLE_HISTORY_ERROR)
         }

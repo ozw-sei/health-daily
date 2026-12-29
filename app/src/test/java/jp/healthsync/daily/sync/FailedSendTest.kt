@@ -157,15 +157,23 @@ class FailedSendTest {
     @Test
     fun historyWindow_blocksDaysOlderThanThirtyWithoutPermission() {
         val today = LocalDate.of(2026, 12, 29)
-        val earliest = earliestReadableHealthDate(today, historyGranted = false)
-        assertEquals(LocalDate.of(2026, 11, 29), earliest)
+        val grant = LocalDate.of(2026, 12, 1)
+        val earliest = earliestReadableHealthDate(today, historyGranted = false, firstGrantDate = grant)
+        assertEquals(LocalDate.of(2026, 11, 1), earliest)
+        val later = LocalDate.of(2027, 1, 10)
+        assertEquals(
+            LocalDate.of(2026, 11, 1),
+            earliestReadableHealthDate(later, historyGranted = false, firstGrantDate = grant),
+        )
         val split = splitReadableDates(
-            listOf(LocalDate.of(2026, 11, 28), LocalDate.of(2026, 12, 9), today),
+            listOf(LocalDate.of(2026, 10, 31), LocalDate.of(2026, 12, 9), today),
             earliest,
         )
         assertEquals(listOf(LocalDate.of(2026, 12, 9), today), split.readable)
-        assertEquals(listOf(LocalDate.of(2026, 11, 28)), split.blocked)
-        assertEquals(null, earliestReadableHealthDate(today, historyGranted = true))
+        assertEquals(listOf(LocalDate.of(2026, 10, 31)), split.blocked)
+        assertEquals(null, earliestReadableHealthDate(today, historyGranted = true, firstGrantDate = grant))
+        assertEquals(null, earliestReadableHealthDate(today, historyGranted = null, firstGrantDate = grant))
+        assertEquals(null, earliestReadableHealthDate(today, historyGranted = false, firstGrantDate = null))
         val open = splitReadableDates(listOf(LocalDate.of(2026, 1, 1), today), null)
         assertEquals(listOf(LocalDate.of(2026, 1, 1), today), open.readable)
         assertTrue(open.blocked.isEmpty())
@@ -186,5 +194,20 @@ class FailedSendTest {
             decideQueueRetry(emptyList(), SendKind.OK),
         )
         assertFalse(healthQueueDates(emptyList()).isNotEmpty())
+    }
+
+    @Test
+    fun dailyRetry_sendsOnlyDaysStillQueued() {
+        val today = LocalDate.of(2026, 12, 29)
+        val failed = LocalDate.of(2026, 12, 28)
+        assertEquals(
+            listOf(failed, today),
+            dailySyncDates(today, listOf(failed), runAttemptCount = 0),
+        )
+        assertEquals(
+            listOf(failed),
+            dailySyncDates(today, listOf(failed), runAttemptCount = 1),
+        )
+        assertTrue(dailySyncDates(today, emptyList(), runAttemptCount = 2).isEmpty())
     }
 }
