@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,6 +53,10 @@ fun SettingsRoute(
     viewModel: SettingsViewModel,
     onRequestPermissions: () -> Unit,
     onInstallHealthConnect: () -> Unit,
+    onLocationToggle: (Boolean) -> Unit,
+    onRequestBackgroundLocation: () -> Unit,
+    onConnectDrive: () -> Unit,
+    onUploadNow: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
@@ -76,6 +81,10 @@ fun SettingsRoute(
                 onSendWeek = viewModel::sendLast7Days,
                 onRequestPermissions = onRequestPermissions,
                 onInstallHealthConnect = onInstallHealthConnect,
+                onLocationToggle = onLocationToggle,
+                onRequestBackgroundLocation = onRequestBackgroundLocation,
+                onConnectDrive = onConnectDrive,
+                onUploadNow = onUploadNow,
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize(),
@@ -96,6 +105,10 @@ private fun SettingsScreen(
     onSendWeek: () -> Unit,
     onRequestPermissions: () -> Unit,
     onInstallHealthConnect: () -> Unit,
+    onLocationToggle: (Boolean) -> Unit,
+    onRequestBackgroundLocation: () -> Unit,
+    onConnectDrive: () -> Unit,
+    onUploadNow: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -116,6 +129,13 @@ private fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             HealthCard(state, onRequestPermissions, onInstallHealthConnect)
+            LocationCard(
+                state = state,
+                onLocationToggle = onLocationToggle,
+                onRequestBackgroundLocation = onRequestBackgroundLocation,
+                onConnectDrive = onConnectDrive,
+                onUploadNow = onUploadNow,
+            )
             WebhookCard(
                 state = state,
                 onWebhookChange = onWebhookChange,
@@ -165,6 +185,73 @@ private fun HealthCard(
             Button(onClick = onInstallHealthConnect, modifier = Modifier.fillMaxWidth()) {
                 Text("Health Connect をインストールまたは更新")
             }
+        }
+    }
+}
+
+@Composable
+private fun LocationCard(
+    state: SettingsUiState,
+    onLocationToggle: (Boolean) -> Unit,
+    onRequestBackgroundLocation: () -> Unit,
+    onConnectDrive: () -> Unit,
+    onUploadNow: () -> Unit,
+) {
+    SectionCard(title = "位置の記録") {
+        Text(
+            "約5分ごとに端末内へ位置を残し、約3時間ごとに自分の Google Drive の health-daily/location/ へ、日本時間の日付ごとの JSONL を上げます。webhook には送りません。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("位置を記録する", style = MaterialTheme.typography.bodyLarge)
+            Switch(checked = state.locationEnabled, onCheckedChange = onLocationToggle)
+        }
+        Text(
+            if (state.locationForegroundGranted) "位置情報: 許可済み" else "位置情報: 未許可",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            if (state.locationBackgroundGranted) {
+                "バックグラウンド位置: 許可済み"
+            } else {
+                "バックグラウンド位置: 未許可（常に許可が必要です）"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text("最終記録: ${state.lastRecordLabel}", style = MaterialTheme.typography.bodyMedium)
+        Text("最終アップロード: ${state.lastUploadLabel}", style = MaterialTheme.typography.bodyMedium)
+        if (!state.lastUploadDetail.isNullOrBlank()) {
+            Text(
+                state.lastUploadDetail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            "未アップロードの日: ${state.pendingLocationDays}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            if (state.driveConnected) "Google Drive: 接続済み" else "Google Drive: 未接続",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (state.locationEnabled && !state.locationBackgroundGranted) {
+            OutlinedButton(onClick = onRequestBackgroundLocation, modifier = Modifier.fillMaxWidth()) {
+                Text("位置情報を常に許可する")
+            }
+        }
+        Button(onClick = onConnectDrive, modifier = Modifier.fillMaxWidth()) {
+            Text("Google Drive に接続")
+        }
+        OutlinedButton(onClick = onUploadNow, modifier = Modifier.fillMaxWidth()) {
+            Text("今すぐアップロード")
         }
     }
 }
