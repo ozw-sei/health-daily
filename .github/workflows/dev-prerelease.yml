@@ -1,0 +1,135 @@
+name: Dev pre-release
+
+# Publishes the debug APK built by Dev debug APK.
+# workflow_run always uses this file from the default branch, so a
+# contributor commit cannot change the publication job. This workflow
+# does not check out or execute the tagged commit, and it does not read
+# signing secrets. contents: write is limited to this job.
+
+on:
+  workflow_run:
+    workflows: ["Dev debug APK"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  prerelease:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Resolve and verify the dev tag
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+        run: |
+          set -euo pipefail
+          if [[ "${WORKFLOW_PATH}" != ".github/workflows/dev-apk.yml" ]]; then
+            echo "::error::Refusing to publish from workflow path '${WORKFLOW_PATH}'."
+            exit 1
+          fi
+          if [[ -z "${DEFAULT_BRANCH}" || -z "${GITHUB_TOKEN}" || -z "${HEAD_SHA}" ]]; then
+            echo "::error::Missing default branch, token, or workflow head SHA."
+            exit 1
+          fi
+          basic="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w 0)"
+          git -c "http.extraheader=AUTHORIZATION: basic ${basic}" \
+            fetch --no-tags origin \
+            "refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}" \
+            "refs/tags/dev-*:refs/tags/dev-*"
+          unset basic
+          tag="${HEAD_BRANCH}"
+          if [[ ! "$tag" =~ ^dev-[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            tag=""
+            while IFS= read -r candidate; do
+              [[ -z "$candidate" ]] && continue
+              if [[ "$(git rev-parse "${candidate}^{commit}")" == "$HEAD_SHA" ]]; then
+                if [[ -n "$tag" ]]; then
+                  echo "::error::More than one dev-* tag points at ${HEAD_SHA}."
+                  exit 1
+                fi
+                tag="${candidate#refs/tags/}"
+              fi
+            done < <(git for-each-ref --format='%(refname)' 'refs/tags/dev-*')
+          fi
+          if [[ ! "$tag" =~ ^dev-[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::Dev builds use tag dev-* only (got '${HEAD_BRANCH}')."
+            exit 1
+          fi
+          resolved="$(git rev-parse "refs/tags/${tag}^{commit}")"
+          if [[ "$resolved" != "$HEAD_SHA" ]]; then
+            echo "::error::Tag ${tag} points at ${resolved}, not ${HEAD_SHA}."
+            exit 1
+          fi
+          if git merge-base --is-ancestor "$HEAD_SHA" "origin/${DEFAULT_BRANCH}"; then
+            echo "::error::Tag ${tag} (${HEAD_SHA}) is on origin/${DEFAULT_BRANCH}."
+            exit 1
+          fi
+          if ! git diff --quiet "origin/${DEFAULT_BRANCH}" "$HEAD_SHA" -- .github/workflows; then
+            echo "::error::Tag ${tag} changes .github/workflows relative to origin/${DEFAULT_BRANCH}."
+            git diff --stat "origin/${DEFAULT_BRANCH}" "$HEAD_SHA" -- .github/workflows >&2 || true
+            exit 1
+          fi
+          echo "DEV_TAG=${tag}" >> "$GITHUB_ENV"
+          echo "DEV_SHA=${HEAD_SHA}" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: health-daily-dev
+          path: dev-assets
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Publish GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${DEV_TAG}"
+          if [[ ! "$tag" =~ ^dev-[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::Refusing to publish tag '${tag}'."
+            exit 1
+          fi
+          apk="health-daily-${tag}.apk"
+          sum="${apk}.sha256"
+          cd dev-assets
+          [[ -f "$apk" && -f "$sum" ]]
+          file_count="$(find . -type f | wc -l)"
+          if [[ "$file_count" -ne 2 ]]; then
+            echo "::error::Expected exactly two dev assets, found ${file_count}."
+            find . -type f >&2
+            exit 1
+          fi
+          sha256sum -c "$sum"
+          resolved="$(gh api "repos/${GH_REPO}/commits/${tag}" --jq .sha)"
+          if [[ "$resolved" != "$DEV_SHA" ]]; then
+            echo "::error::Tag ${tag} points at ${resolved}, not ${DEV_SHA}."
+            exit 1
+          fi
+          gh release create "$tag" \
+            --title "$tag" \
+            --notes "Debug APK for tag ${tag}. Signed with the runner debug key. Not a production release." \
+            --prerelease \
+            --verify-tag \
+            --target "$DEV_SHA" \
+            "$apk" \
+            "$sum"
