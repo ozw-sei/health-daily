@@ -1,8 +1,10 @@
 name: Release
 
 # Production app: tag vX.Y.Z publishes a normal GitHub Release.
-# vX.Y.Z-beta.N is rejected. Pull requests keep using build-apk.yml and
-# do not need signing secrets.
+# vX.Y.Z-beta.N is rejected. Tags that are not exact vX.Y.Z never publish
+# a signed production release. Dev tags use dev-* in dev-apk.yml.
+# Pull requests with the preview label use build-apk.yml and do not need
+# signing secrets.
 #
 # The tagged commit is not executed until it is an ancestor of the default
 # branch. Version parsing uses the script on that branch, then the build

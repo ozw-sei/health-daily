@@ -1,29 +1,38 @@
-name: Build debug APK
+name: Preview debug APK
 
-# Pull requests and main. No release signing secrets. The APK is signed
-# with the runner debug key, so it cannot update a release install.
-# Tag vX.Y.Z is published by release.yml.
+# Debug APK for a pull request that has the `preview` label.
+# Runs on labeled, synchronize, and reopened. Other pull request events
+# and pushes to main do not start this workflow.
+# No release signing secrets. The APK is signed with the runner debug key,
+# so it cannot update a release install.
+# Dev tags are published by dev-apk.yml. Tag vX.Y.Z is published by release.yml.
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
+    types: [labeled, synchronize, reopened]
 
 permissions:
   contents: read
 
+concurrency:
+  group: preview-apk-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    if: contains(github.event.pull_request.labels.*.name, 'preview')
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
+      pull-requests: write
       # upload-artifact v4+ finalizes via the actions API.
       actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Test release version calculation
         run: bash scripts/release-version.sh --self-test
@@ -40,18 +49,55 @@ jobs:
       - name: Install Android SDK
         run: sdkmanager "platforms;android-37.2" "build-tools;36.0.0"
 
-      - name: Unit tests
+      - name: Test and assemble debug APK
         run: |
           chmod +x ./gradlew
-          ./gradlew test --stacktrace
-
-      - name: Assemble debug APK
-        run: |
-          chmod +x ./gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew test assembleDebug --stacktrace
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: health-daily-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Comment preview result on the pull request
+        if: always() && job.status != 'cancelled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          marker='<!-- health-daily-preview-build -->'
+          body_file="$(mktemp)"
+          {
+            printf '%s\n' "$marker"
+            printf '%s\n' "プレビュー用デバッグ APK"
+            printf '%s\n' ""
+            printf '%s\n' "- 状態: \`${JOB_STATUS}\`"
+            printf '%s\n' "- コミット: \`${HEAD_SHA}\`"
+            printf '%s\n' "- 実行: ${RUN_URL}"
+            if [[ "${JOB_STATUS}" == "success" ]]; then
+              printf '%s\n' "- 成果物: \`health-daily-debug-apk\`（実行ページからダウンロード）"
+            fi
+            printf '%s\n' ""
+            printf '%s\n' "ラベル \`preview\` が付いているあいだ、このコメントを更新します。"
+          } > "$body_file"
+
+          comment_ids="$(
+            gh api --paginate "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+              --jq ".[] | select(.body | contains(\"${marker}\")) | .id"
+          )"
+          comment_id="${comment_ids%%$'\n'*}"
+
+          if [[ -n "${comment_id}" ]]; then
+            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${comment_id}" \
+              -f body="$(cat "$body_file")" >/dev/null
+          else
+            gh api --method POST "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+              -f body="$(cat "$body_file")" >/dev/null
+          fi
+          rm -f "$body_file"
